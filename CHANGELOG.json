@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.1.1",
+    "date": "2026-12-15",
+    "changes": {
+      "fixes": [
+        "Server address \"::\" works.",
+        "An update installs the version shown in the menu.",
+        "Update errors show their own message."
+      ],
+      "security": [
+        "Reduced service privileges. Reinstall the service to apply.",
+        "Install sets folder access without administrator rights."
+      ]
+    }
+  },
+  {
     "version": "0.1.0",
     "date": "2026-12-14",
     "changes": {

@@ -14,36 +14,35 @@ public class UpdateService
     private static readonly Uri FeedAddress = new("https://basalt-tray.oddbit.io/releases");
 
     private VerifiedUpdateManager? _manager;
-    private UpdateInfo? _available;
 
-    /// <summary>The version that <see cref="CheckAsync"/> found, or null.</summary>
-    public string? AvailableVersion => _available?.TargetFullRelease.Version.ToFullString();
+    /// <summary>The update that the last <see cref="CheckAsync"/> found, or null. Every check replaces it.</summary>
+    public UpdateInfo? Available { get; private set; }
 
     private VerifiedUpdateManager Manager => _manager ??= new VerifiedUpdateManager(
         new SignedReleaseFeedSource(FeedAddress, new BoundedHttpClientFileDownloader(),
             ReleaseSignatureVerifier.CreateForReleases()),
         Channel);
 
-    /// <summary>Reads the signed feed and returns whether it holds a newer version.</summary>
-    public async Task<bool> CheckAsync()
+    public static string VersionOf(UpdateInfo update) => update.TargetFullRelease.Version.ToFullString();
+
+    /// <summary>Reads the signed feed and returns the newer version it holds, or null.</summary>
+    public async Task<UpdateInfo?> CheckAsync()
     {
-        _available = await Manager.CheckForUpdatesAsync();
-        return _available is not null;
+        Available = await Manager.CheckForUpdatesAsync();
+        return Available;
     }
 
-    public Task DownloadAsync() => Manager.DownloadUpdatesAsync(RequireAvailable());
+    public Task DownloadAsync(UpdateInfo update) => Manager.DownloadUpdatesAsync(update);
 
     /// <summary>
-    /// Checks the downloaded package against the signed feed again and hands it to the updater, which installs
-    /// it after this process exits and starts the program with <paramref name="restartArguments"/>.
+    /// Checks the downloaded package of <paramref name="update"/> against the signed feed again and hands it to
+    /// the updater, which installs it after this process exits and starts the program with
+    /// <paramref name="restartArguments"/>.
     /// </summary>
-    public async Task ApplyAfterExitAsync(string[] restartArguments)
+    public async Task ApplyAfterExitAsync(UpdateInfo update, string[] restartArguments)
     {
-        var release = RequireAvailable().TargetFullRelease;
+        var release = update.TargetFullRelease;
         await Manager.VerifyReleaseAsync(release);
         Manager.WaitExitThenApplyUpdates(release, silent: true, restart: true, restartArguments);
     }
-
-    private UpdateInfo RequireAvailable() =>
-        _available ?? throw new InvalidOperationException("Available update is missing.");
 }

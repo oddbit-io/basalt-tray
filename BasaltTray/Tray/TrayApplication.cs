@@ -3,6 +3,7 @@ using BasaltTray.Cli;
 using BasaltTray.Interop;
 using BasaltTray.Setup;
 using BasaltTray.Updates;
+using Velopack;
 
 namespace BasaltTray.Tray;
 
@@ -33,6 +34,7 @@ public class TrayApplication : IDisposable
     private string _status;
     private string? _reportedError;
     private bool _refreshing;
+    private bool _installingUpdate;
     private AboutWindow? _about;
 
     /// <param name="startService">Start the stopped service right away, as after an update that stopped it.</param>
@@ -74,8 +76,6 @@ public class TrayApplication : IDisposable
         _window.Dispose();
         GC.SuppressFinalize(this);
     }
-
-    private static string Describe(Exception exception) => exception.InnerException?.Message ?? exception.Message;
 
     private static string Describe(ServerSnapshot snapshot)
     {
@@ -128,23 +128,26 @@ public class TrayApplication : IDisposable
         {
             if (mouseMessage == WindowMessages.RightButtonUp)
             {
-                var command = ChooseCommand();
+                // The menu names this update, and the command installs the same one. Checks that end while the
+                // menu is open or the installation runs replace only the available update of the service.
+                var offeredUpdate = _updates.Available;
+                var command = ChooseCommand(offeredUpdate);
                 if (command != TrayCommand.None)
-                    await ExecuteAsync(command);
+                    await ExecuteAsync(command, offeredUpdate);
             }
             else if (mouseMessage == WindowMessages.LeftButtonDoubleClick && IsAvailable(TrayCommand.OpenPage))
             {
-                await ExecuteAsync(TrayCommand.OpenPage);
+                await ExecuteAsync(TrayCommand.OpenPage, null);
             }
         }
         catch (Exception exception)
         {
             // Every failure of a user command ends as a notification.
-            _icon.ShowError(Title, Describe(exception));
+            _icon.ShowError(Title, exception.Message);
         }
     }
 
-    private TrayCommand ChooseCommand()
+    private TrayCommand ChooseCommand(UpdateInfo? offeredUpdate)
     {
         using var menu = new PopupMenu();
         menu.AddLabel(_status);
@@ -165,8 +168,8 @@ public class TrayApplication : IDisposable
             IsAvailable(TrayCommand.ToggleServiceAutoStart), InstalledService.IsAutoStart);
         menu.Add((uint)TrayCommand.ToggleAutostart, "Start tray at sign-in", isChecked: AutostartSetting.IsEnabled);
         menu.AddSeparator();
-        if (_updates.AvailableVersion is { } version)
-            AddItem(TrayCommand.InstallUpdate, $"Update to {version}");
+        if (offeredUpdate is not null)
+            AddItem(TrayCommand.InstallUpdate, $"Update to {UpdateService.VersionOf(offeredUpdate)}");
         else if (ProgramLocation.IsInstalled)
             AddItem(TrayCommand.CheckForUpdates, "Check for updates");
         AddItem(TrayCommand.About, $"About {ProductInfo.Name}");
@@ -190,11 +193,13 @@ public class TrayApplication : IDisposable
             TrayCommand.OpenLog => _installation is not null && File.Exists(_installation.LogPath),
             TrayCommand.InstallService => state == ServerState.NotInstalled,
             TrayCommand.UninstallService or TrayCommand.ToggleServiceAutoStart => state != ServerState.NotInstalled,
+            TrayCommand.InstallUpdate => !_installingUpdate,
             _ => true,
         };
     }
 
-    private async Task ExecuteAsync(TrayCommand command)
+    /// <param name="offeredUpdate">The update the menu offered, which <see cref="TrayCommand.InstallUpdate"/> installs.</param>
+    private async Task ExecuteAsync(TrayCommand command, UpdateInfo? offeredUpdate)
     {
         switch (command)
         {
@@ -231,12 +236,13 @@ public class TrayApplication : IDisposable
                 AutostartSetting.Set(!AutostartSetting.IsEnabled);
                 break;
             case TrayCommand.CheckForUpdates:
-                _icon.ShowInformation(Title, await _updates.CheckAsync()
-                    ? $"Version {_updates.AvailableVersion} of {ProductInfo.Name} is available."
+                _icon.ShowInformation(Title, await _updates.CheckAsync() is { } found
+                    ? $"Version {UpdateService.VersionOf(found)} of {ProductInfo.Name} is available."
                     : $"{ProductInfo.Name} {ProductInfo.Version} is the latest version.");
                 break;
             case TrayCommand.InstallUpdate:
-                await InstallUpdateAsync();
+                await InstallUpdateAsync(
+                    offeredUpdate ?? throw new InvalidOperationException("Offered update is missing."));
                 break;
             case TrayCommand.About:
                 ShowAbout();
@@ -280,20 +286,20 @@ public class TrayApplication : IDisposable
         }
         catch (Exception exception)
         {
-            _icon.ShowError(Title, Describe(exception));
+            _icon.ShowError(Title, exception.Message);
         }
     }
 
     /// <summary>The check at start and on the timer. It announces a new version once.</summary>
     private async Task CheckForUpdateInBackgroundAsync()
     {
-        var known = _updates.AvailableVersion;
+        var known = _updates.Available is { } before ? UpdateService.VersionOf(before) : null;
         try
         {
-            if (await _updates.CheckAsync() && _updates.AvailableVersion != known)
+            if (await _updates.CheckAsync() is { } found && UpdateService.VersionOf(found) != known)
             {
                 _icon.ShowInformation(Title,
-                    $"Version {_updates.AvailableVersion} of {ProductInfo.Name} is available.");
+                    $"Version {UpdateService.VersionOf(found)} of {ProductInfo.Name} is available.");
             }
         }
         catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException)
@@ -302,7 +308,7 @@ public class TrayApplication : IDisposable
         }
         catch (Exception exception)
         {
-            _icon.ShowError(Title, Describe(exception));
+            _icon.ShowError(Title, exception.Message);
         }
     }
 
@@ -310,31 +316,42 @@ public class TrayApplication : IDisposable
     /// Downloads the update, stops the service, which runs from the program file the update replaces, and
     /// leaves the tray. The updater starts the new tray, which starts the service again.
     /// </summary>
-    private async Task InstallUpdateAsync()
+    /// <remarks>The menu item of the installation is disabled while one runs. A failure enables it again.</remarks>
+    private async Task InstallUpdateAsync(UpdateInfo update)
     {
-        _icon.ShowInformation(Title, $"Downloading version {_updates.AvailableVersion} of {ProductInfo.Name}.");
-        await _updates.DownloadAsync();
-
-        var restartArguments = new List<string>();
-        if (_requestedDirectory is not null)
-            restartArguments.AddRange([CommandLine.DirectoryOption, _requestedDirectory]);
-        var serviceWasRunning = InstalledService.FindBasaltDirectory() is not null
-                                && _services.QueryState(ServiceIdentity.Name) != ServiceState.Stopped;
-        if (serviceWasRunning)
-        {
-            restartArguments.Add(CommandLine.StartServiceOption);
-            await Task.Run(() => _services.StopAndWait(ServiceIdentity.Name, ServiceIdentity.StopTimeout));
-        }
+        _installingUpdate = true;
         try
         {
-            await _updates.ApplyAfterExitAsync([.. restartArguments]);
+            _icon.ShowInformation(Title,
+                $"Downloading version {UpdateService.VersionOf(update)} of {ProductInfo.Name}.");
+            await _updates.DownloadAsync(update);
+
+            var restartArguments = new List<string>();
+            if (_requestedDirectory is not null)
+                restartArguments.AddRange([CommandLine.DirectoryOption, _requestedDirectory]);
+            var serviceWasRunning = InstalledService.FindBasaltDirectory() is not null
+                                    && _services.QueryState(ServiceIdentity.Name) != ServiceState.Stopped;
+            if (serviceWasRunning)
+            {
+                restartArguments.Add(CommandLine.StartServiceOption);
+                await Task.Run(() => _services.StopAndWait(ServiceIdentity.Name, ServiceIdentity.StopTimeout));
+            }
+            try
+            {
+                await _updates.ApplyAfterExitAsync(update, [.. restartArguments]);
+            }
+            catch when (serviceWasRunning)
+            {
+                _services.Start(ServiceIdentity.Name);
+                throw;
+            }
+            NativeWindow.QuitMessageLoop();
         }
-        catch when (serviceWasRunning)
+        catch
         {
-            _services.Start(ServiceIdentity.Name);
+            _installingUpdate = false;
             throw;
         }
-        NativeWindow.QuitMessageLoop();
     }
 
     private async Task RefreshAsync()
@@ -349,7 +366,7 @@ public class TrayApplication : IDisposable
         catch (Exception exception)
         {
             // The failure becomes the shown state, and the next poll reads the state again.
-            Show(new ServerSnapshot { State = ServerState.Faulted, Error = Describe(exception) });
+            Show(new ServerSnapshot { State = ServerState.Faulted, Error = exception.Message });
         }
         finally
         {

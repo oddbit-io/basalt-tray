@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 
 namespace BasaltTray;
@@ -59,16 +60,30 @@ public class BasaltInstallation
         var options = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
         using var document = JsonDocument.Parse(File.ReadAllText(ConfigPath), options);
         var port = DefaultPort;
-        var host = "127.0.0.1";
+        var host = IPAddress.Loopback.ToString();
         if (document.RootElement.TryGetProperty("server", out var server))
         {
             if (server.TryGetProperty("port", out var portValue))
                 port = portValue.GetInt32();
-            if (server.TryGetProperty("host", out var hostValue) && hostValue.GetString() is { } configured
-                && configured is not ("0.0.0.0" or "::"))
-                host = configured;
+            if (server.TryGetProperty("host", out var hostValue) && hostValue.GetString() is { } configured)
+                host = ToClientHost(configured);
         }
         return new UriBuilder(Uri.UriSchemeHttp, host, port).Uri;
+    }
+
+    /// <summary>
+    /// The host a local client connects to. A server that listens on every interface of an address family
+    /// answers at the loopback address of that family.
+    /// </summary>
+    private static string ToClientHost(string configured)
+    {
+        if (!IPAddress.TryParse(configured, out var address))
+            return configured;
+        if (address.Equals(IPAddress.Any))
+            return IPAddress.Loopback.ToString();
+        if (address.Equals(IPAddress.IPv6Any))
+            return IPAddress.IPv6Loopback.ToString();
+        return configured;
     }
 
     private static void RequireFile(string path)

@@ -27,6 +27,7 @@ public partial class ServiceManager
     private const uint ErrorNormal = 1;
     private const uint NoChange = 0xFFFFFFFF;
     private const uint DaclInformation = 4;
+    private const uint RequiredPrivilegesInformation = 6;
     private const uint StopControl = 1;
     private const int InsufficientBuffer = 122;
     private static readonly TimeSpan StopPollInterval = TimeSpan.FromMilliseconds(200);
@@ -47,6 +48,24 @@ public partial class ServiceManager
         if (!ChangeServiceConfigW(service, NoChange, autoStart ? AutoStart : DemandStart, NoChange, null, null,
                 IntPtr.Zero, null, null, null, null))
             throw new Win32Exception();
+    }
+
+    /// <summary>
+    /// Limits the token of the service process to the listed privileges. The limit applies from the next start
+    /// of the service.
+    /// </summary>
+    public unsafe void RequirePrivileges(string name, IEnumerable<string> privileges)
+    {
+        using var service = Open(name, ServiceChangeConfig);
+        // The list holds each name with its terminating zero and ends with one more zero.
+        var list = string.Concat(privileges.Select(privilege => privilege + '\0')) + '\0';
+        fixed (char* listPointer = list)
+        {
+            // SERVICE_REQUIRED_PRIVILEGES_INFOW consists of one pointer to the list.
+            var information = listPointer;
+            if (!ChangeServiceConfig2W(service, RequiredPrivilegesInformation, &information))
+                throw new Win32Exception();
+        }
     }
 
     public void Delete(string name)
@@ -146,6 +165,11 @@ public partial class ServiceManager
     private static partial bool ChangeServiceConfigW(ServiceHandle service, uint serviceType, uint startType,
         uint errorControl, string? commandLine, string? loadOrderGroup, IntPtr tagId, string? dependencies,
         string? account, string? password, string? displayName);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool ChangeServiceConfig2W(ServiceHandle service, uint informationLevel,
+        char** information);
 
     [LibraryImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

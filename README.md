@@ -27,6 +27,8 @@ basalt-tray.exe configure                              # start the service on re
 basalt-tray.exe uninstall
 ```
 
+Start `install` from a prompt without administrator rights. The program gives the service account access to the Basalt folder with your rights, then asks for elevation to register the service.
+
 ## Signed updates
 
 Updates install only releases whose manifest carries the GPG signature of the ODDBIT STUDIO release key. GPG signing key fingerprint: `2D0B01C4BDAAF32BA376AE1E793239019CE4CF26`. The public key is at <https://oddbit.io/signing-key.asc>.

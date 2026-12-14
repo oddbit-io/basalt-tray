@@ -19,13 +19,13 @@ public class BasaltInstallationTests : IDisposable
     }
 
     [Theory]
-    [InlineData("0.0.0.0")]
-    [InlineData("::")]
-    public void AnAddressOfEveryInterfaceBecomesLoopback(string host)
+    [InlineData("0.0.0.0", "http://127.0.0.1:8123/")]
+    [InlineData("::", "http://[::1]:8123/")]
+    public void AnAddressOfEveryInterfaceBecomesTheLoopbackOfItsFamily(string host, string expected)
     {
         WriteConfig($$"""{ "server": { "host": "{{host}}", "port": 8123 } }""");
 
-        Assert.Equal(new Uri("http://127.0.0.1:8123/"), new BasaltInstallation(_root).ReadServerAddress());
+        Assert.Equal(new Uri(expected), new BasaltInstallation(_root).ReadServerAddress());
     }
 
     [Fact]

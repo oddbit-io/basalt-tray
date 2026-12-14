@@ -13,6 +13,7 @@ public static class Program
 {
     private const string Title = "Basalt";
     private const string TrayMutexName = @"Local\BasaltTray";
+    private const string InstallMutexName = @"Local\BasaltTrayInstall";
 
     [STAThread]
     public static int Main(string[] args)
@@ -93,18 +94,17 @@ public static class Program
 
     private static int Setup(CommandLine commandLine, string[] args)
     {
+        var installer = new ServiceInstaller();
         if (!Elevation.IsElevated)
         {
-            // The elevated copy may run as another account. The caller's SID travels with the arguments.
-            using var caller = WindowsIdentity.GetCurrent();
-            var sid = caller.User?.Value ?? throw new InvalidOperationException("SID of the user is missing.");
-            var exitCode = Elevation.Run([.. args, CommandLine.UserOption, sid]);
+            if (commandLine.Command == Command.Install)
+                return Install(installer, commandLine, args);
+            var exitCode = Elevation.Run([.. args, CommandLine.UserOption, ReadCurrentUser().Value]);
             if (exitCode == 0 && commandLine.Command == Command.Uninstall)
                 AutostartSetting.Set(false);
             return exitCode;
         }
 
-        var installer = new ServiceInstaller();
         switch (commandLine.Command)
         {
             case Command.Uninstall:
@@ -118,16 +118,16 @@ public static class Program
                 // The tray shows the new start type in its menu.
                 return 0;
             case Command.Install:
-                using (var identity = WindowsIdentity.GetCurrent())
-                {
-                    var user = commandLine.UserSid is { } sid
-                        ? new SecurityIdentifier(sid)
-                        : identity.User ?? throw new InvalidOperationException("SID of the user is missing.");
-                    var installation = ReadInstallation(commandLine);
-                    installation.RequireFiles();
-                    installer.Install(installation, user, commandLine.AutoStart);
-                }
+            {
+                // The unelevated process behind this copy has given the folders their access rules and passes
+                // the SID of its user. An installation that starts elevated has no such process behind it.
+                var user = commandLine.UserSid ?? throw new InvalidOperationException(
+                    "Installation from an elevated process is unsupported.");
+                var installation = ReadInstallation(commandLine);
+                installation.RequireFiles();
+                installer.Register(installation, new SecurityIdentifier(user), commandLine.AutoStart);
                 break;
+            }
             default:
                 throw new InvalidOperationException($"Command '{commandLine.Command}' is unsupported.");
         }
@@ -137,6 +137,48 @@ public static class Program
                 $"{commandLine.Command} of service '{ServiceIdentity.Name}' is complete.");
         }
         return 0;
+    }
+
+    /// <summary>
+    /// The installation in the unelevated process the user started. The folders get their access rules with the
+    /// rights of the user, and an elevated copy registers the service. A failed registration takes the rules back.
+    /// </summary>
+    private static int Install(ServiceInstaller installer, CommandLine commandLine, string[] args)
+    {
+        // One installation of the session runs at a time, from the check for an installed service to the end of
+        // the rollback. A rollback purges the rules of the service account, whichever installation gave them.
+        using var mutex = new Mutex(true, InstallMutexName, out var first);
+        if (!first)
+        {
+            throw new InvalidOperationException(
+                $"Installation of service '{ServiceIdentity.Name}' is already running.");
+        }
+
+        var installation = ReadInstallation(commandLine);
+        installation.RequireFiles();
+        if (InstalledService.FindBasaltDirectory() is not null)
+            throw new InvalidOperationException($"Service '{ServiceIdentity.Name}' is already installed.");
+
+        var granted = installer.GrantFolderAccess(installation);
+        var registered = false;
+        try
+        {
+            // The elevated copy may run as another account. The caller's SID travels with the arguments.
+            var exitCode = Elevation.Run([.. args, CommandLine.UserOption, ReadCurrentUser().Value]);
+            registered = exitCode == 0;
+            return exitCode;
+        }
+        finally
+        {
+            if (!registered)
+                installer.RevokeFolderAccess(granted);
+        }
+    }
+
+    private static SecurityIdentifier ReadCurrentUser()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return identity.User ?? throw new InvalidOperationException("SID of the user is missing.");
     }
 
     private static BasaltInstallation ReadInstallation(CommandLine commandLine) =>

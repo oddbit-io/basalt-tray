@@ -29,9 +29,7 @@ public class CommandLine
         var index = 0;
         if (args.Length > 0 && !args[0].StartsWith('-'))
         {
-            result.Command = Enum.TryParse<Command>(args[0], ignoreCase: true, out var command)
-                ? command
-                : throw new ArgumentException($"Command '{args[0]}' is unknown.");
+            result.Command = ReadCommand(args[0]);
             index = 1;
         }
         for (; index < args.Length; index++)
@@ -58,6 +56,17 @@ public class CommandLine
             }
         }
         return result;
+    }
+
+    /// <summary>Matches the argument against the whole name of one command, ignoring case.</summary>
+    private static Command ReadCommand(string argument)
+    {
+        foreach (var command in Enum.GetValues<Command>())
+        {
+            if (argument.Equals(command.ToString(), StringComparison.OrdinalIgnoreCase))
+                return command;
+        }
+        throw new ArgumentException($"Command '{argument}' is unknown.");
     }
 
     private static string ReadValue(string[] args, ref int index)

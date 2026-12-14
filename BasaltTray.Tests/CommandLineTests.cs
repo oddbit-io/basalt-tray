@@ -35,9 +35,24 @@ public class CommandLineTests
         Assert.True(commandLine.StartService);
     }
 
+    [Theory]
+    [InlineData("uninstall")]
+    [InlineData("Uninstall")]
+    [InlineData("UNINSTALL")]
+    public void ACommandNameIgnoresCase(string name) =>
+        Assert.Equal(Command.Uninstall, CommandLine.Parse([name]).Command);
+
     [Fact]
     public void AnUnknownCommandIsRejected() =>
         Assert.Throws<ArgumentException>(() => CommandLine.Parse(["launch"]));
+
+    [Theory]
+    [InlineData("3")]
+    [InlineData("99")]
+    [InlineData("install,uninstall")]
+    [InlineData("install, uninstall")]
+    public void ANumberOrAListOfCommandsIsRejected(string argument) =>
+        Assert.Throws<ArgumentException>(() => CommandLine.Parse([argument]));
 
     [Fact]
     public void AnUnknownOptionIsRejected() =>
