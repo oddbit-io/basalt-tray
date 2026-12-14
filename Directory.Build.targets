@@ -1,0 +1,72 @@
+<Project>
+  <!--
+    The version comes from the release tags of this repository: an exact clean vX.Y.Z tag gives the plain version,
+    any other state gives <latest tag>+dev.<commit>[.dirty], and a repository without a release tag counts from 0.0.0.
+    A build that sets BasaltTrayVersion takes that number and asks git for nothing.
+  -->
+  <Target Name="SetGitVersion" BeforeTargets="GetAssemblyVersion">
+    <PropertyGroup>
+      <SemVerPattern>^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$</SemVerPattern>
+    </PropertyGroup>
+
+    <Exec Command="git describe --tags --match &quot;v[0-9]*&quot; --abbrev=0"
+          Condition="'$(BasaltTrayVersion)' == ''"
+          WorkingDirectory="$(MSBuildThisFileDirectory)"
+          ConsoleToMSBuild="true"
+          IgnoreExitCode="true"
+          StandardOutputImportance="Low"
+          StandardErrorImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GitBaseTag"/>
+      <Output TaskParameter="ExitCode" PropertyName="GitDescribeExitCode"/>
+    </Exec>
+    <Exec Command="git tag --points-at HEAD --list &quot;v[0-9]*&quot;"
+          Condition="'$(BasaltTrayVersion)' == ''"
+          WorkingDirectory="$(MSBuildThisFileDirectory)"
+          ConsoleToMSBuild="true"
+          StandardOutputImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GitExactTag"/>
+    </Exec>
+    <Exec Command="git rev-parse --short=7 HEAD"
+          Condition="'$(BasaltTrayVersion)' == ''"
+          WorkingDirectory="$(MSBuildThisFileDirectory)"
+          ConsoleToMSBuild="true"
+          StandardOutputImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GitCommit"/>
+    </Exec>
+    <Exec Command="git status --porcelain --untracked-files=normal"
+          Condition="'$(BasaltTrayVersion)' == ''"
+          WorkingDirectory="$(MSBuildThisFileDirectory)"
+          ConsoleToMSBuild="true"
+          StandardOutputImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GitStatus"/>
+    </Exec>
+
+    <PropertyGroup Condition="'$(BasaltTrayVersion)' == '' and '$(GitDescribeExitCode)' == '0'">
+      <ReleaseVersion>$([System.String]::Copy('$(GitBaseTag)').Substring(1))</ReleaseVersion>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(BasaltTrayVersion)' == '' and '$(GitDescribeExitCode)' != '0'">
+      <GitBaseTag></GitBaseTag>
+      <ReleaseVersion>0.0.0</ReleaseVersion>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(BasaltTrayVersion)' != ''">
+      <ReleaseVersion>$(BasaltTrayVersion)</ReleaseVersion>
+    </PropertyGroup>
+
+    <Error Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(ReleaseVersion)', '$(SemVerPattern)')) != 'True'"
+           Text="Version '$(ReleaseVersion)' is invalid SemVer 2.0.0."/>
+    <Error Condition="'$(GitExactTag)' != '' and '$(GitExactTag)' != 'v$(ReleaseVersion)'"
+           Text="Commit carries several release tags: $(GitExactTag)."/>
+
+    <PropertyGroup>
+      <NumericVersion>$([System.Text.RegularExpressions.Regex]::Replace('$(ReleaseVersion)', '^([0-9]+)\.([0-9]+)\.([0-9]+).*$', '$1.$2.$3.0'))</NumericVersion>
+      <DevelopmentMetadata>dev.$(GitCommit)</DevelopmentMetadata>
+      <DevelopmentMetadata Condition="'$(GitStatus)' != ''">$(DevelopmentMetadata).dirty</DevelopmentMetadata>
+      <Version>$(ReleaseVersion)</Version>
+      <Version Condition="'$(BasaltTrayVersion)' == '' and ('$(GitExactTag)' == '' or '$(GitStatus)' != '')">$(ReleaseVersion)+$(DevelopmentMetadata)</Version>
+      <AssemblyVersion>$(NumericVersion)</AssemblyVersion>
+      <FileVersion>$(NumericVersion)</FileVersion>
+      <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+      <InformationalVersion>$(Version)</InformationalVersion>
+    </PropertyGroup>
+  </Target>
+</Project>

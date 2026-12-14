@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="BasaltTray/BasaltTray.csproj" />
+  <Project Path="BasaltTray.Tests/BasaltTray.Tests.csproj" />
+</Solution>
